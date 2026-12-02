@@ -94,6 +94,14 @@ components:
 	require.Len(t, results["upstream"], 3)
 	require.Contains(t, results["upstream"], "zarf.internal/sbom/example:dev")
 
+	options.Flavor = "upstream"
+	options.Architecture = "arm64"
+	inputs = nil
+	results, err = ScanZarfYamlImages(output, options, slog.Default(), false)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"registry:example.test/workload:v1-arm64", "sbom:" + sbom}, inputs)
+	require.Len(t, results["upstream"], 2)
+
 	options.LocalImageSBOMs["upstream/example.test/workload:v1-amd64"] = sbom
 	inputs = nil
 	_, err = ScanZarfYamlImages(output, options, slog.Default(), false)

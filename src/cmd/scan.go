@@ -42,6 +42,8 @@ type CommonScanOptions struct {
 	DevNoCleanUp     bool
 	ZarfYamlLocation string
 	LocalImageSBOMs  map[string]string
+	Flavor           string
+	Architecture     string
 	ExecCommand      utils.RunProcess
 }
 
@@ -604,6 +606,9 @@ type scanPackage struct {
 }
 
 func parseZarfYaml(options *CommonScanOptions) (scanPackage, error) {
+	if options.Architecture != "" && options.Architecture != "amd64" && options.Architecture != "arm64" {
+		return scanPackage{}, fmt.Errorf("unsupported scan architecture %q", options.Architecture)
+	}
 	data, err := os.ReadFile(options.ZarfYamlLocation)
 	if err != nil {
 		return scanPackage{}, err
@@ -627,7 +632,7 @@ func parseZarfYaml(options *CommonScanOptions) (scanPackage, error) {
 		result.name = pkg.Metadata.Name
 		for _, component := range pkg.Components {
 			flavor := component.Only.Flavor
-			if flavor == "" {
+			if !scanComponentMatches(options, flavor, component.Only.Cluster.Architecture) {
 				continue
 			}
 			result.imagesByFlavor[flavor] = append(result.imagesByFlavor[flavor], component.Images...)
@@ -641,7 +646,7 @@ func parseZarfYaml(options *CommonScanOptions) (scanPackage, error) {
 		result.name = pkg.Metadata.Name
 		for _, component := range pkg.Components {
 			flavor := component.Selector.Flavor
-			if flavor == "" {
+			if !scanComponentMatches(options, flavor, component.Selector.Architecture) {
 				continue
 			}
 			if _, found := result.imagesByFlavor[flavor]; !found {
@@ -663,7 +668,15 @@ func parseZarfYaml(options *CommonScanOptions) (scanPackage, error) {
 	default:
 		return scanPackage{}, fmt.Errorf("unsupported Zarf package type %T", definition)
 	}
+	if len(result.imagesByFlavor) == 0 && (options.Flavor != "" || options.Architecture != "") {
+		return scanPackage{}, fmt.Errorf("no scan components match flavor %q and architecture %q", options.Flavor, options.Architecture)
+	}
 	return result, nil
+}
+
+func scanComponentMatches(options *CommonScanOptions, flavor, architecture string) bool {
+	return flavor != "" && (options.Flavor == "" || options.Flavor == flavor) &&
+		(options.Architecture == "" || architecture == "" || options.Architecture == architecture)
 }
 
 func init() {
@@ -691,5 +704,7 @@ func addCommonFlags(cmd *cobra.Command, options *CommonScanOptions) {
 	cmd.Flags().BoolVar(&options.DevNoCleanUp, "dev-no-cleanup", false, "For development: do not clean up temporary files")
 	cmd.Flags().StringToStringVar(&options.LocalImageSBOMs, "local-image-sbom", nil,
 		"Product SBOM extracted from the current local image (flavor/image=path, repeatable)")
+	cmd.Flags().StringVar(&options.Flavor, "scan-flavor", "", "Limit scans to one package flavor")
+	cmd.Flags().StringVar(&options.Architecture, "scan-architecture", "", "Limit scans to one package architecture")
 	options.ExecCommand = utils.OsRunProcess
 }
