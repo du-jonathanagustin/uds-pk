@@ -494,6 +494,12 @@ func TestScanAndCompare_NoRelease_CompletesWithoutError(t *testing.T) {
 	if len(b) != 0 {
 		t.Errorf("expected empty output for new package with no prior release, got: %s", string(b))
 	}
+
+	options.RequireReleasedComparison = true
+	err := options.Run(command, []string{})
+	if err == nil || !strings.Contains(err.Error(), "no released scan results for flavor") {
+		t.Fatalf("expected a released baseline error for a required comparison, got: %v", err)
+	}
 }
 
 // withMockGitHub starts a test HTTP server with the given handler and

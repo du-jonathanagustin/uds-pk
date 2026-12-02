@@ -57,10 +57,11 @@ type ScanZarfYamlOptions struct {
 }
 
 type ScanAndCompareOptions struct {
-	Scan                     ScanReleasedOptions
-	Compare                  CompareOptions
-	ScanAndCompareOutputFile string
-	ImageNameOverrides       []string
+	Scan                      ScanReleasedOptions
+	Compare                   CompareOptions
+	ScanAndCompareOutputFile  string
+	ImageNameOverrides        []string
+	RequireReleasedComparison bool
 }
 
 // helper structs
@@ -189,6 +190,8 @@ func scanAndCompareCmd() *cobra.Command {
 	addCommonFlags(cmd, &options.Scan.Scan)
 	addScanReleasedFlags(cmd, &options.Scan)
 	addCompareFlags(cmd, &options.Compare)
+	cmd.Flags().BoolVar(&options.RequireReleasedComparison, "require-released-comparison", false,
+		"Fail if any scanned flavor has no matching released scan")
 	cmd.Flags().StringArrayVar(&options.ImageNameOverrides, "image-name-override", []string{}, "Override image name mapping for comparison (format: old=new). Can be repeated.")
 	return cmd
 }
@@ -226,9 +229,13 @@ func (options *ScanAndCompareOptions) Run(cmd *cobra.Command, _ []string) error 
 		log.Debug("Scanning flavor", slog.String("flavor", flavor))
 		releasedFlavorResults, found := releasedScanResults[flavor]
 		if !found {
+			if options.RequireReleasedComparison {
+				return fmt.Errorf("no released scan results for flavor %q; verify the caller can read the released package and its SBOM", flavor)
+			}
 			log.Warn("No released scan results found for flavor", slog.String("flavor", flavor))
 			continue // TODO: present scanning results for the flavor that has been added?
 		}
+		matched := false
 		for key, scanFile := range flavorResults {
 			imageName := extractImageName(key)
 			for _, override := range options.ImageNameOverrides {
@@ -240,6 +247,7 @@ func (options *ScanAndCompareOptions) Run(cmd *cobra.Command, _ []string) error 
 				}
 			}
 			releasedScanFile, found := findMatchingScan(imageName, releasedFlavorResults, log)
+			matched = matched || found
 			if !found {
 				fmt.Fprintf(&builder, "### %s: No released scan found for image\n", imageName)
 				builder.WriteString("This is likely a new image\n")
@@ -260,6 +268,9 @@ func (options *ScanAndCompareOptions) Run(cmd *cobra.Command, _ []string) error 
 			} else {
 				fmt.Println(markdownTable)
 			}
+		}
+		if options.RequireReleasedComparison && !matched {
+			return fmt.Errorf("no released scan matches a current image for flavor %q", flavor)
 		}
 	}
 	if options.ScanAndCompareOutputFile != "" {
