@@ -41,6 +41,7 @@ type CommonScanOptions struct {
 	OutputDirectory  string
 	DevNoCleanUp     bool
 	ZarfYamlLocation string
+	LocalImageSBOMs  map[string]string
 	ExecCommand      utils.RunProcess
 }
 
@@ -276,6 +277,7 @@ func extractImageName(imageURL string) string {
 	// Remove the scheme prefix if present
 	imageURL = strings.TrimPrefix(imageURL, "registry:")
 	imageURL = strings.TrimPrefix(imageURL, "docker:")
+	imageURL, _, _ = strings.Cut(imageURL, "@")
 	// Remove the tag (after the colon)
 	imagePath := imageURL
 	if idx := strings.LastIndex(imageURL, ":"); idx != -1 {
@@ -302,6 +304,22 @@ func ScanZarfYamlImages(zarfYamlScanOutDir string, options *CommonScanOptions, l
 	}
 	pkgName := pkg.name
 	log.Debug("Package name", slog.String("pkgName", pkgName))
+	localInputs := make(map[string]string)
+	for flavor, entries := range pkg.localImagesByFlavor {
+		for image, source := range entries {
+			key := flavor + "/" + image
+			sbom := options.LocalImageSBOMs[key]
+			if sbom == "" {
+				return nil, fmt.Errorf("local image %s from %s requires --local-image-sbom %s=<path>", image, source, key)
+			}
+			localInputs[key] = sbom
+		}
+	}
+	for key := range options.LocalImageSBOMs {
+		if _, declared := localInputs[key]; !declared {
+			return nil, fmt.Errorf("no local image matches --local-image-sbom %s", key)
+		}
+	}
 	tempDir, err := os.MkdirTemp("", "images")
 	if err != nil {
 		return scanImagesResult, err
@@ -318,6 +336,14 @@ func ScanZarfYamlImages(zarfYamlScanOutDir string, options *CommonScanOptions, l
 		scanImagesResult[flavor], err = scan.Images(images, targetFlavorDir, log, verbose, options.ExecCommand)
 		if err != nil {
 			return scanImagesResult, err
+		}
+		for image := range pkg.localImagesByFlavor[flavor] {
+			sbom := localInputs[flavor+"/"+image]
+			out, err := scan.LocalImageSBOM(image, sbom, targetFlavorDir, log, verbose, options.ExecCommand)
+			if err != nil {
+				return nil, err
+			}
+			scanImagesResult[flavor][image] = out
 		}
 	}
 
@@ -572,8 +598,9 @@ func determineRepositoryUrl(pkgName string, repoOwner string, prefix string, pat
 }
 
 type scanPackage struct {
-	name           string
-	imagesByFlavor map[string][]string
+	name                string
+	imagesByFlavor      map[string][]string
+	localImagesByFlavor map[string]map[string]string
 }
 
 func parseZarfYaml(options *CommonScanOptions) (scanPackage, error) {
@@ -586,19 +613,51 @@ func parseZarfYaml(options *CommonScanOptions) (scanPackage, error) {
 		return scanPackage{}, err
 	}
 	result := scanPackage{imagesByFlavor: make(map[string][]string)}
+	addLocal := func(flavor, image, source string) {
+		if result.localImagesByFlavor == nil {
+			result.localImagesByFlavor = make(map[string]map[string]string)
+		}
+		if result.localImagesByFlavor[flavor] == nil {
+			result.localImagesByFlavor[flavor] = make(map[string]string)
+		}
+		result.localImagesByFlavor[flavor][image] = source
+	}
 	switch pkg := definition.(type) {
 	case *v1alpha1.ZarfPackage:
 		result.name = pkg.Metadata.Name
 		for _, component := range pkg.Components {
-			if flavor := component.Only.Flavor; flavor != "" {
-				result.imagesByFlavor[flavor] = component.Images
+			flavor := component.Only.Flavor
+			if flavor == "" {
+				continue
+			}
+			result.imagesByFlavor[flavor] = append(result.imagesByFlavor[flavor], component.Images...)
+			for _, archive := range component.ImageArchives {
+				for _, image := range archive.Images {
+					addLocal(flavor, image, archive.Path)
+				}
 			}
 		}
 	case *v1beta1.Package:
 		result.name = pkg.Metadata.Name
 		for _, component := range pkg.Components {
-			if flavor := component.Selector.Flavor; flavor != "" {
-				result.imagesByFlavor[flavor] = component.GetImages()
+			flavor := component.Selector.Flavor
+			if flavor == "" {
+				continue
+			}
+			if _, found := result.imagesByFlavor[flavor]; !found {
+				result.imagesByFlavor[flavor] = nil
+			}
+			for _, image := range component.Images {
+				if image.Source == v1beta1.ImageSourceDaemon {
+					addLocal(flavor, image.Name, "container daemon")
+				} else {
+					result.imagesByFlavor[flavor] = append(result.imagesByFlavor[flavor], image.Name)
+				}
+			}
+			for _, archive := range component.ImageArchives {
+				for _, image := range archive.Images {
+					addLocal(flavor, image.Name, archive.Path)
+				}
 			}
 		}
 	default:
@@ -630,5 +689,7 @@ func addCommonFlags(cmd *cobra.Command, options *CommonScanOptions) {
 	cmd.Flags().StringVarP(&options.ZarfYamlLocation, "zarf-yaml-path", "p", "./zarf.yaml", "Path to the zarf.yaml file")
 	cmd.Flags().StringVarP(&options.OutputDirectory, "output-directory", "o", "", "Output directory")
 	cmd.Flags().BoolVar(&options.DevNoCleanUp, "dev-no-cleanup", false, "For development: do not clean up temporary files")
+	cmd.Flags().StringToStringVar(&options.LocalImageSBOMs, "local-image-sbom", nil,
+		"Product SBOM extracted from the current local image (flavor/image=path, repeatable)")
 	options.ExecCommand = utils.OsRunProcess
 }

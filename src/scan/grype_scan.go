@@ -4,6 +4,8 @@
 package scan
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,6 +40,21 @@ func Images(images []string, outputDir string, logger *slog.Logger, isVerbose bo
 		}
 	}
 	return results, nil
+}
+
+// LocalImageSBOM scans the product catalog supplied for a declared local image.
+func LocalImageSBOM(image, sbomFile, outputDir string, logger *slog.Logger, isVerbose bool, processRunner utils.RunProcess) (string, error) {
+	file, err := os.Open(sbomFile)
+	if err != nil {
+		return "", fmt.Errorf("read SBOM for %s: %w", image, err)
+	}
+	defer file.Close()
+	digest := sha256.New()
+	if _, err := io.Copy(digest, file); err != nil {
+		return "", fmt.Errorf("hash SBOM for %s: %w", image, err)
+	}
+	logger.Info("Scanning local image SBOM", "image", image, "sbom", sbomFile, "sha256", hex.EncodeToString(digest.Sum(nil)))
+	return scanSBOM(sbomFile, outputDir, logger, isVerbose, processRunner)
 }
 
 func SBOMs(sbomsDir, outputDir string, logger *slog.Logger, isVerbose bool, processRunner utils.RunProcess) (map[string]string, error) {
